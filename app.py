@@ -1,9 +1,12 @@
 import datetime
+import inspect
+import textwrap
 import hashlib
 import html
 import random
 
 import numpy as np
+import pandas as pd
 import pickle
 import streamlit as st
 from sklearn.metrics.pairwise import cosine_similarity
@@ -12,6 +15,10 @@ from sklearn.metrics.pairwise import cosine_similarity
 # PAGE CONFIG
 # ==================================================
 st.set_page_config(page_title="MovieAddict", page_icon="🎬", layout="wide")
+
+# Works on old and new Streamlit versions (use_container_width is being retired)
+BTN = {"width": "stretch"} if "width" in inspect.signature(st.button).parameters else {"use_container_width": True}
+GV = {"width": "stretch"} if "width" in inspect.signature(st.graphviz_chart).parameters else {"use_container_width": True}
 
 # ==================================================
 # CONSTANTS
@@ -41,7 +48,7 @@ POSTER_GRADIENTS = [
     ("#facc15", "#f97316"), ("#fb7185", "#8b5cf6"),
 ]
 
-NAV = ["🏠 Home", "🎯 For You", "🔎 Search", "🔥 Trending", "🎭 Genres & Moods", "💖 Watchlist"]
+NAV = ["🏠 Home", "🎯 For You", "🔎 Search", "🔥 Trending", "🗂 Categories", "🌳 Film Tree", "✨ Special Editions", "💖 Watchlist"]
 
 # ==================================================
 # LOAD ARTIFACTS
@@ -57,6 +64,21 @@ def load_artifacts():
         return [g for g in GENRE_LIST if g.lower() in text]
 
     movies["_genres"] = movies["genres"].apply(parse_genres) if "genres" in movies.columns else [[] for _ in range(len(movies))]
+
+    def first_col(names):
+        for c in names:
+            if c in movies.columns:
+                return movies[c]
+        return None
+
+    s = first_col(["release_date", "year", "release_year"])
+    year = pd.to_numeric(s.astype(str).str[:4], errors="coerce") if s is not None else pd.Series(np.nan, index=movies.index)
+    movies["_year"] = year.where((year > 1870) & (year < 2100))
+    s = first_col(["vote_average", "rating"])
+    movies["_rating"] = pd.to_numeric(s, errors="coerce") if s is not None else np.nan
+    s = first_col(["vote_count"])
+    movies["_votes"] = pd.to_numeric(s, errors="coerce") if s is not None else np.nan
+    movies["_pop"] = pd.to_numeric(movies["popularity"], errors="coerce").fillna(0) if "popularity" in movies.columns else 0.0
     return movies, vectorizer, X
 
 
@@ -71,6 +93,57 @@ POP_ORDER = (
     movies["popularity"].sort_values(ascending=False).index.tolist()
     if HAS_POP else list(range(len(movies)))
 )
+HAS_YEAR = bool(movies["_year"].notna().any())
+HAS_RATING = bool(movies["_rating"].notna().any())
+HAS_VOTES = bool(movies["_votes"].notna().any())
+POP_HI = float(movies["_pop"].quantile(0.95))
+POP_MED = float(movies["_pop"].quantile(0.5))
+MAX_YEAR = int(movies["_year"].max()) if HAS_YEAR else 2025
+
+GENRE_COUNTS = {g: int(sum(g in gs for gs in movies["_genres"])) for g in GENRE_LIST}
+ACTIVE_GENRES = [g for g in GENRE_LIST if GENRE_COUNTS[g] > 0]
+
+SORTS = {"Most popular": "popularity"}
+if HAS_RATING:
+    SORTS["Top rated"] = "rating"
+if HAS_YEAR:
+    SORTS["Newest first"] = "newest"
+    SORTS["Oldest first"] = "oldest"
+
+COLLECTIONS = {
+    "💥 Blockbusters": dict(ok=True, sort="popularity", desc="The 5% most popular movies in the catalog.", kw=dict(min_pop=POP_HI)),
+    "🏆 Critically acclaimed": dict(ok=HAS_RATING, sort="rating", desc="Rated 7.5 or higher, with enough votes to trust the score.", kw=dict(min_rating=7.5, min_votes=300)),
+    "💎 Hidden gems": dict(ok=HAS_RATING, sort="rating", desc="Rated 7 or higher but far less famous than they deserve.", kw=dict(min_rating=7.0, max_pop=POP_MED)),
+    "🕰 Classics": dict(ok=HAS_YEAR, sort="rating", desc="Released before 1990.", kw=dict(year_max=1989)),
+    "🆕 Recent releases": dict(ok=HAS_YEAR, sort="newest", desc="Released in the last five years of the catalog.", kw=dict(year_min=MAX_YEAR - 4)),
+}
+
+EDITIONS = [
+    dict(name="Midnight Horror Edition", icon="🌙", tagline="Lights off, volume up. Scares and slow-burn dread.",
+         genres=["Horror", "Thriller"], colors=("#7c3aed", "#e11d48"), sort="popularity",
+         kw=dict(any_genres=("Horror", "Thriller"), exclude=("Family", "Animation"))),
+    dict(name="Family Movie Night Edition", icon="🍿", tagline="Safe, bright and fun for every age on the couch.",
+         genres=["Family", "Animation"], colors=("#22d3ee", "#34d399"), sort="popularity",
+         kw=dict(any_genres=("Family", "Animation"), exclude=("Horror", "Thriller"))),
+    dict(name="Date Night Edition", icon="🌹", tagline="Romance for two, without the scary or the grim.",
+         genres=["Romance", "Comedy"], colors=("#ff3d7f", "#ffb627"), sort="popularity",
+         kw=dict(any_genres=("Romance",), exclude=("Horror", "War"))),
+    dict(name="Sci-Fi Collector's Edition", icon="🪐", tagline="The best science fiction, best-rated first.",
+         genres=["Science Fiction"], colors=("#6366f1", "#00f5d4"), sort="rating",
+         kw=dict(all_genres=("Science Fiction",))),
+    dict(name="Adrenaline Edition", icon="💥", tagline="Action and adventure from the first minute to the last.",
+         genres=["Action", "Adventure"], colors=("#f97316", "#e11d48"), sort="popularity",
+         kw=dict(all_genres=("Action", "Adventure"))),
+    dict(name="Mind Games Edition", icon="🕵️", tagline="Mysteries and crimes that keep you guessing.",
+         genres=["Mystery", "Crime"], colors=("#8c9eff", "#b86bff"), sort="rating",
+         kw=dict(any_genres=("Mystery", "Crime"))),
+    dict(name="History & War Edition", icon="🎖", tagline="True events and battlefields, told on the big screen.",
+         genres=["War", "History"], colors=("#c2a878", "#7c5a2b"), sort="rating",
+         kw=dict(any_genres=("War", "History"))),
+    dict(name="Epic Fantasy Edition", icon="🐉", tagline="Magic, quests and whole worlds to get lost in.",
+         genres=["Fantasy", "Adventure"], colors=("#d08cff", "#ffb627"), sort="popularity",
+         kw=dict(all_genres=("Fantasy", "Adventure"))),
+]
 
 # ==================================================
 # OPTIONAL POSTERS (TMDB) – add TMDB_API_KEY to Streamlit secrets to enable
@@ -147,6 +220,89 @@ def trending(top_n):
     return [(int(i), None) for i in POP_ORDER[:top_n]]
 
 
+@st.cache_data(show_spinner=False)
+def pool(any_genres=None, all_genres=None, exclude=None, year_min=None, year_max=None,
+         min_rating=None, min_votes=None, min_pop=None, max_pop=None, sort="popularity", top_n=8):
+    """Flexible catalog filter used by categories, collections, decades and special editions."""
+    df = movies
+    mask = pd.Series(True, index=df.index)
+    if any_genres:
+        mask &= df["_genres"].apply(lambda g: bool(set(any_genres) & set(g)))
+    if all_genres:
+        mask &= df["_genres"].apply(lambda g: set(all_genres) <= set(g))
+    if exclude:
+        mask &= ~df["_genres"].apply(lambda g: bool(set(exclude) & set(g)))
+    if year_min is not None:
+        mask &= df["_year"] >= year_min
+    if year_max is not None:
+        mask &= df["_year"] <= year_max
+    if min_rating is not None:
+        mask &= df["_rating"] >= min_rating
+    if min_pop is not None:
+        mask &= df["_pop"] >= min_pop
+    if max_pop is not None:
+        mask &= df["_pop"] <= max_pop
+    if sort == "rating" and HAS_VOTES and min_votes is None:
+        min_votes = 100
+    if min_votes and HAS_VOTES:
+        mask &= df["_votes"] >= min_votes
+    if sort == "rating" and not HAS_RATING:
+        sort = "popularity"
+    if sort in ("newest", "oldest") and not HAS_YEAR:
+        sort = "popularity"
+    col, asc = {"popularity": ("_pop", False), "rating": ("_rating", False),
+                "newest": ("_year", False), "oldest": ("_year", True)}[sort]
+    sub = df[mask].sort_values(col, ascending=asc, na_position="last")
+    return [(int(i), None) for i in sub.index[:top_n]]
+
+
+@st.cache_data(show_spinner=False)
+def build_tree(root, depth, branching):
+    """Grow a family tree of similar films. Each film appears only once."""
+    visited = {root}
+    nodes = {root: 0}
+    edges = []
+    frontier = [root]
+    for level in range(1, depth + 1):
+        nxt = []
+        for parent in frontier:
+            scores = cosine_similarity(X[parent], X).flatten()
+            added = 0
+            for c in np.argsort(scores)[::-1]:
+                c = int(c)
+                if c in visited:
+                    continue
+                visited.add(c)
+                nodes[c] = level
+                edges.append((parent, c, float(scores[c])))
+                nxt.append(c)
+                added += 1
+                if added >= branching:
+                    break
+        frontier = nxt
+    return edges, nodes
+
+
+def tree_dot(edges, nodes, direction):
+    def label(i):
+        return "\\n".join(textwrap.wrap(TITLES[i].replace("\\", "").replace('"', "'"), 18)) or "?"
+
+    lines = [
+        "digraph G {", f"rankdir={direction};", 'bgcolor="transparent";', "nodesep=0.25; ranksep=0.8;",
+        'node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=11, fontcolor="#12102b", margin="0.14,0.08", penwidth=0];',
+        'edge [color="#8b7fd6", fontcolor="#cfc8f5", fontsize=9, arrowsize=0.7];',
+    ]
+    for i, lvl in nodes.items():
+        g = movies.at[i, "_genres"]
+        color = GENRE_COLORS.get(g[0], "#c4b5fd") if g else "#c4b5fd"
+        extra = ', penwidth=3, color="#ffd23f", fontsize=14' if lvl == 0 else ""
+        lines.append(f'n{i} [label="{label(i)}", fillcolor="{color}"{extra}];')
+    for p, c, sc in edges:
+        lines.append(f'n{p} -> n{c} [label="{round(sc * 100)}%"];')
+    lines.append("}")
+    return "\n".join(lines)
+
+
 # ==================================================
 # WATCHLIST STATE
 # ==================================================
@@ -172,6 +328,24 @@ def clear_watch():
 
 def surprise_me():
     st.session_state.surprise = random.randrange(len(movies))
+
+
+def add_many(titles):
+    for t in titles:
+        if t not in st.session_state.watchlist:
+            st.session_state.watchlist.append(t)
+
+
+def pick_genre(g):
+    st.session_state["cat_genre"] = g
+
+
+def set_tree_root(t):
+    st.session_state["tree_root"] = t
+
+
+def reshuffle_edition():
+    st.session_state["ed_seed"] = random.randrange(10**6)
 
 
 # ==================================================
@@ -260,6 +434,21 @@ div[data-testid="stRadio"] label[data-baseweb="radio"] > div:first-child { displ
 .sec .bar { width:6px; height:26px; border-radius:4px; }
 .sec h3 { margin:0; font-size:1.45rem; }
 
+/* category tiles */
+.tile { border-radius:14px; padding:.8rem .9rem; margin-bottom:.4rem; }
+.tile b { display:block; font-family:'Bricolage Grotesque',sans-serif; font-size:1.05rem; }
+.tile small { color:#cfc8f5; }
+
+/* special edition banner */
+.edition { border-radius:22px; padding:1.8rem 2.2rem; position:relative; overflow:hidden; margin:.6rem 0 1.2rem;
+  border:1px solid rgba(255,215,100,.6); box-shadow: 0 0 0 1px rgba(255,215,100,.18) inset, 0 20px 60px rgba(0,0,0,.45); }
+.edition::after { content:""; position:absolute; inset:0; background:linear-gradient(90deg, rgba(8,6,22,.6), rgba(8,6,22,.1)); }
+.edition > * { position:relative; z-index:1; }
+.edition h2 { font-size:2.1rem; margin:.2rem 0 .3rem; color:#fff; }
+.edition p { color:#f1edff; margin:0 0 .7rem; max-width:560px; }
+.ribbon { display:inline-block; padding:.2rem .85rem; border-radius:6px; font-weight:800; font-size:.82rem; color:#2b1d00;
+  background:linear-gradient(90deg,#ffd23f,#ffb627,#ffe38a); margin-bottom:.4rem; }
+
 @media (prefers-reduced-motion: reduce) { .poster { transition:none; } .poster:hover { transform:none; } }
 </style>
 """,
@@ -323,7 +512,7 @@ def grid(rows, prefix, ncols=4):
                 st.button(
                     "✓ In watchlist" if saved else "＋ Add to watchlist",
                     key=f"{prefix}_{i}", on_click=toggle_watch, args=(title,),
-                    use_container_width=True,
+                    **BTN,
                 )
 
 
@@ -343,8 +532,8 @@ def hero(i):
     c1, c2, _ = st.columns([1.3, 1.3, 4])
     saved = m["title"] in st.session_state.watchlist
     c1.button("✓ In watchlist" if saved else "＋ Add to watchlist", key="hero_add",
-              on_click=toggle_watch, args=(m["title"],), use_container_width=True)
-    c2.button("🎲 Surprise me", key="hero_surprise", on_click=surprise_me, use_container_width=True)
+              on_click=toggle_watch, args=(m["title"],), **BTN)
+    c2.button("🎲 Surprise me", key="hero_surprise", on_click=surprise_me, **BTN)
 
 
 # ==================================================
@@ -440,16 +629,129 @@ elif page == "🔥 Trending":
     section("Popular right now", "#ff9f1c")
     grid(trending(top_n), "trend", ncols)
 
-elif page == "🎭 Genres & Moods":
-    section("What's your mood?", "#b86bff")
-    mood = st.radio("Mood", list(MOODS.keys()), horizontal=True, label_visibility="collapsed", key="mood")
-    c1, _ = st.columns([1, 5])
-    c1.button("🔀 Shuffle", on_click=lambda: st.session_state.update(mood_seed=random.randrange(10**6)), key="shuffle")
-    grid(by_genres(MOODS[mood], top_n, shuffle_seed=st.session_state.mood_seed), "mood", ncols)
+elif page == "🗂 Categories":
+    section("Browse by category", "#b86bff")
+    view = st.radio("View", ["Genres", "Moods", "Collections", "Decades"], horizontal=True,
+                    label_visibility="collapsed", key="cat_view")
 
-    section("Top movies by genre", "#2ec4b6")
-    genre = st.selectbox("Genre", GENRE_LIST, label_visibility="collapsed")
-    grid(by_genres([genre], top_n), "genre", ncols)
+    def pick_sort():
+        return SORTS[st.selectbox("Sort by", list(SORTS.keys()), key=f"sort_{view}")]
+
+    if view == "Genres":
+        if st.session_state.get("cat_genre") not in ACTIVE_GENRES:
+            st.session_state["cat_genre"] = ACTIVE_GENRES[0]
+        for start_i in range(0, len(ACTIVE_GENRES), 6):
+            cols = st.columns(6)
+            for col, g in zip(cols, ACTIVE_GENRES[start_i:start_i + 6]):
+                c = GENRE_COLORS[g]
+                sel = g == st.session_state["cat_genre"]
+                ring = f"box-shadow:0 0 0 2px {c};" if sel else ""
+                with col:
+                    st.markdown(
+                        f"<div class='tile' style='background:linear-gradient(135deg,{c}55,{c}18);border:1px solid {c}88;{ring}'>"
+                        f"<b style='color:{c}'>{html.escape(g)}</b><small>{GENRE_COUNTS[g]:,} movies</small></div>",
+                        unsafe_allow_html=True,
+                    )
+                    st.button("✓ Viewing" if sel else "Browse", key=f"tile_{g}", on_click=pick_genre, args=(g,), **BTN)
+        genre = st.session_state["cat_genre"]
+        section(f"{genre} movies", GENRE_COLORS[genre])
+        c1, c2 = st.columns([2, 1])
+        mix = c1.multiselect("Must also be", [g for g in ACTIVE_GENRES if g != genre], placeholder="Combine with another genre (optional)")
+        with c2:
+            sort_key = pick_sort()
+        grid(pool(all_genres=tuple([genre] + mix), sort=sort_key, top_n=top_n), "cat_g", ncols)
+
+    elif view == "Moods":
+        mood = st.radio("Mood", list(MOODS.keys()), horizontal=True, label_visibility="collapsed", key="mood")
+        c1, _ = st.columns([1, 5])
+        c1.button("🔀 Shuffle", on_click=lambda: st.session_state.update(mood_seed=random.randrange(10**6)), key="shuffle")
+        grid(by_genres(MOODS[mood], top_n, shuffle_seed=st.session_state.mood_seed), "mood", ncols)
+
+    elif view == "Collections":
+        avail = {k: v for k, v in COLLECTIONS.items() if v["ok"]}
+        name = st.radio("Collection", list(avail.keys()), horizontal=True, label_visibility="collapsed", key="coll")
+        coll = avail[name]
+        st.caption(coll["desc"])
+        grid(pool(sort=coll["sort"], top_n=top_n, **coll["kw"]), "coll_g", ncols)
+        missing = [k for k, v in COLLECTIONS.items() if not v["ok"]]
+        if missing:
+            st.caption("Not available with this dataset (needs ratings or release dates): " + ", ".join(missing))
+
+    else:
+        if not HAS_YEAR:
+            st.info("Your dataset has no release dates, so decades are not available. Add a release_date column to movies.pkl to enable them.")
+        else:
+            lo, hi = int(movies["_year"].min() // 10 * 10), int(movies["_year"].max() // 10 * 10)
+            decade = st.select_slider("Decade", options=list(range(lo, hi + 1, 10)), value=hi, format_func=lambda d: f"{d}s")
+            grid(pool(year_min=decade, year_max=decade + 9, sort=pick_sort(), top_n=top_n), "dec", ncols)
+
+elif page == "🌳 Film Tree":
+    section("Film tree", "#80ed99")
+    st.caption("Pick a root film. We branch out to its closest matches, then to their matches. Each box is colored by the film's main genre, and each line shows how close the match is.")
+    st.session_state.setdefault("tree_root", TITLES[POP_ORDER[0]])
+    c1, c2, c3 = st.columns([3, 1, 1.4])
+    root_title = c1.selectbox("Root film", TITLES, key="tree_root")
+    depth = c2.slider("Levels", 1, 3, 2)
+    branching = c3.slider("Branches per film", 2, 4, 3)
+    layout = st.radio("Layout", ["Left to right", "Top to bottom"], horizontal=True, key="tree_layout")
+
+    with st.spinner("Growing your tree..."):
+        edges, nodes = build_tree(TITLE_TO_IDX[root_title], depth, branching)
+    st.graphviz_chart(tree_dot(edges, nodes, "LR" if layout == "Left to right" else "TB"), **GV)
+
+    present = sorted({g for i in nodes for g in movies.at[i, "_genres"][:1]})
+    if present:
+        st.markdown(chips_html(present, len(present)), unsafe_allow_html=True)
+
+    def branch_md(parent, indent=0):
+        out = ""
+        for p, c, sc in edges:
+            if p == parent:
+                out += f"{'    ' * indent}- **{TITLES[c]}** ({round(sc * 100)}% match)\n" + branch_md(c, indent + 1)
+        return out
+
+    section("Explore the branches", "#22d3ee")
+    root_idx = TITLE_TO_IDX[root_title]
+    for p, c, sc in [e for e in edges if e[0] == root_idx]:
+        with st.expander(f"{TITLES[c]} · {round(sc * 100)}% match"):
+            st.markdown(branch_md(c) or "_No further branches at this depth._")
+
+    b1, b2 = st.columns([2, 2])
+    grow = b1.selectbox("Grow a new tree from", [TITLES[i] for i in nodes if i != root_idx], key="tree_grow") if len(nodes) > 1 else None
+    if grow:
+        b1.button("🌱 Re-root on this film", on_click=set_tree_root, args=(grow,))
+    b2.markdown(f"<div style='height:1.8rem'></div>", unsafe_allow_html=True)
+    b2.button(f"💖 Save all {len(nodes)} films to watchlist", on_click=add_many, args=([TITLES[i] for i in nodes],))
+
+elif page == "✨ Special Editions":
+    section("Special editions", "#ffd23f")
+    st.caption("Hand-built collections for one kind of night.")
+    chosen = st.radio("Edition", [e["name"] for e in EDITIONS], horizontal=True, label_visibility="collapsed", key="edition")
+    ed = next(e for e in EDITIONS if e["name"] == chosen)
+    ca, cb = ed["colors"]
+    st.markdown(
+        f"<div class='edition' style='background:linear-gradient(120deg,{ca},{cb})'>"
+        f"<span class='ribbon'>★ Special Edition</span>"
+        f"<h2>{ed['icon']} {html.escape(ed['name'])}</h2><p>{html.escape(ed['tagline'])}</p>{chips_html(ed['genres'], 4)}</div>",
+        unsafe_allow_html=True,
+    )
+    rows = pool(top_n=40, sort=ed["sort"], **ed["kw"])
+    seed = st.session_state.get("ed_seed")
+    if seed is not None:
+        rows = list(rows)
+        random.Random(seed).shuffle(rows)
+    c1, _ = st.columns([1.2, 5])
+    c1.button("🔀 Shuffle picks", on_click=reshuffle_edition, key="ed_shuffle", **BTN)
+    grid(rows[:top_n], f"ed_{ed['name'][:6]}", ncols)
+
+    section("Saga finder", "#22d3ee")
+    q = st.text_input("Franchise or series name", placeholder="Try: Star Wars, Toy Story, Harry Potter", key="saga_q")
+    if q.strip():
+        sub = movies[movies["title"].str.contains(q.strip(), case=False, na=False, regex=False)]
+        if HAS_YEAR:
+            sub = sub.sort_values("_year")
+        st.caption(f"{len(sub)} films match" + (", in release order." if HAS_YEAR else "."))
+        grid([(int(i), None) for i in sub.index[:12]], "saga", ncols)
 
 else:  # Watchlist
     section("Your watchlist", "#ff7eb6")
@@ -459,8 +761,8 @@ else:  # Watchlist
     else:
         grid([(TITLE_TO_IDX[t], None) for t in wl if t in TITLE_TO_IDX], "wl", ncols)
         c1, c2, _ = st.columns([1.4, 1.4, 4])
-        c1.download_button("⬇ Download list", "\n".join(wl), file_name="my_watchlist.txt", use_container_width=True)
-        c2.button("🗑 Clear all", on_click=clear_watch, use_container_width=True)
+        c1.download_button("⬇ Download list", "\n".join(wl), file_name="my_watchlist.txt", **BTN)
+        c2.button("🗑 Clear all", on_click=clear_watch, **BTN)
 
         section("Because of your watchlist", "#22d3ee")
         grid(similar_to([TITLE_TO_IDX[t] for t in wl if t in TITLE_TO_IDX][-5:], top_n), "wl_rec", ncols)
